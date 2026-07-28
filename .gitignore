@@ -1,0 +1,59 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual Environment
+.venv/
+venv/
+env/
+
+# Environment variables (contains API keys)
+.env
+.env.local
+.env.*.local
+
+# Logs
+logs/
+*.log
+
+# Output / temporary files
+output/
+temp-files/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Jupyter
+.ipynb_checkpoints/
+
+# UV lock (optional — keep if you want reproducible builds)
+# uv.lock
+
+# Docker volumes
+data/
+
+# Test files
+test_output/
+tmp/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# MinerU temp
+.magic_pdf/
+doc/
+temp-files/
+uv.lock
