@@ -15,7 +15,7 @@ from app.clients.mongo_history_utils import (
 )
 from app.lm.lm_utils import get_llm_client
 from app.lm.embedding_utils import generate_embeddings
-from app.clients.milvus_utils import get_milvus_client, dense_search
+from app.clients.milvus_utils import get_milvus_client, create_hybrid_search_requests, hybrid_search
 from dotenv import load_dotenv, find_dotenv
 from app.core.logger import logger
 
@@ -95,21 +95,24 @@ def step_4_vectorize_and_query(item_names: List[str]) -> List[Dict]:
         return results
 
     try:
-        logger.info("Step 4: 正在生成 Embedding (稠密向量)...")
-        embeddings = generate_embeddings(item_names)
+        logger.info("Step 4: 正在生成 Embedding (双向量)...")
+        embeddings = generate_embeddings(item_names, is_query=True)
         logger.info(
-            f"Step 4: 向量生成完成，开始 Milvus 稠密搜索 (Collection: {collection_name})"
+            f"Step 4: 向量生成完成，开始 Milvus 混合搜索 (Collection: {collection_name})"
         )
 
         for i, name in enumerate(item_names):
             try:
                 dense_vector = embeddings.get("dense")[i]
+                sparse_vector = embeddings.get("sparse")[i]
 
-                # 执行稠密搜索
-                search_res = dense_search(
+                # 执行混合搜索
+                reqs = create_hybrid_search_requests(dense_vector, sparse_vector, limit=5)
+                search_res = hybrid_search(
                     client=client,
                     collection_name=collection_name,
-                    dense_vector=dense_vector,
+                    reqs=reqs,
+                    ranker_weights=(0.8, 0.2),
                     limit=5,
                     output_fields=["item_name"],
                 )

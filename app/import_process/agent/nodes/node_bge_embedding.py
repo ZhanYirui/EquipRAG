@@ -4,6 +4,7 @@ from typing import Any, List, Dict
 
 from app.import_process.agent.state import ImportGraphState
 from app.lm.embedding_utils import generate_embeddings
+from app.lm.sparse_embedding_utils import update_corpus_stats
 from app.utils.task_utils import add_running_task, add_done_task
 from app.core.logger import logger
 
@@ -36,6 +37,17 @@ def node_bge_embedding(state: ImportGraphState) -> ImportGraphState:
 
         logger.info(f"--- 向量化处理完成，共处理 {len(output_data)} 条文本切片 ---")
         add_done_task(state.get("task_id", ""), current_node)
+
+        # 更新BM25语料库统计（增量累积，提升后续检索精度）
+        input_texts_for_stats = [
+            f"商品：{d.get('item_name', '')}，介绍：{d.get('content', '')}" if d.get("item_name") else d.get("content", "")
+            for d in texts_to_embed
+        ]
+        try:
+            update_corpus_stats(input_texts_for_stats)
+        except Exception as e:
+            logger.warning(f"BM25语料库统计更新失败（不影响主流程）: {e}")
+
         # 返回部分状态更新（显式 dict，LangGraph 自动合并）
         return {"chunks": output_data}
     except Exception as e:
@@ -89,14 +101,15 @@ def step_2_generate_embeddings(texts_to_embed: List[Dict[str, Any]]) -> List[Dic
                 output_data.extend(batch_texts)
                 continue
 
-            # 为当前批次每个切片绑定对应向量
+            # 为当前批次每个切片绑定稠密+稀疏双向量
             for j, doc in enumerate(batch_texts):
                 item = doc.copy()
                 item["dense_vector"] = docs_embeddings["dense"][j]
+                item["sparse_vector"] = docs_embeddings["sparse"][j]
                 output_data.append(item)
 
             success_count += len(batch_texts)
-            logger.info(f"第{start_idx}-{end_idx}条切片：稠密向量生成成功")
+            logger.info(f"第{start_idx}-{end_idx}条切片：双向量生成成功")
 
         except Exception as e:
             logger.error(

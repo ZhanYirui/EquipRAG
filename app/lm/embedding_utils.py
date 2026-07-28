@@ -1,16 +1,14 @@
 """
-Embedding工具模块 — 使用阿里云DashScope Embedding API替代本地BGE-M3
+Embedding工具模块 — DashScope API 稠密向量 + BM25 本地稀疏向量
 
-DashScope text-embedding-v3:
-- 端点: {OPENAI_BASE_URL}/embeddings (OpenAI兼容格式)
-- 模型: text-embedding-v3
-- 维度: 1024 (可配置)
-- 仅返回稠密向量（无稀疏向量），检索简化为稠密向量搜索
+稠密向量：阿里云 DashScope text-embedding-v3（1024维，语义匹配）
+稀疏向量：BM25 字符 n-gram 哈希（关键词匹配，无需 GPU）
 """
 import time
 import requests
 from app.core.logger import logger
 from app.conf.embedding_config import embedding_config
+from app.lm.sparse_embedding_utils import generate_sparse_vectors
 
 # 请求限速：每秒最多N个请求（DashScope免费版默认限制）
 _RATE_LIMIT_INTERVAL = 0.05  # 20 QPS
@@ -19,8 +17,6 @@ _RATE_LIMIT_INTERVAL = 0.05  # 20 QPS
 def _call_embedding_api(texts: list[str]) -> list[list[float]]:
     """
     调用DashScope Embedding API（OpenAI兼容格式）生成稠密向量
-    :param texts: 文本列表
-    :return: 稠密向量列表，每个向量为float列表
     """
     url = f"{embedding_config.base_url}/embeddings"
     headers = {
@@ -41,49 +37,43 @@ def _call_embedding_api(texts: list[str]) -> list[list[float]]:
         )
 
     data = resp.json()
-    # 按index排序确保返回顺序与输入一致
     sorted_items = sorted(data["data"], key=lambda x: x["index"])
     return [item["embedding"] for item in sorted_items]
 
 
-def generate_embeddings(texts: list[str]) -> dict:
+def generate_embeddings(texts: list[str], is_query: bool = False) -> dict:
     """
-    为文本列表生成向量嵌入（兼容原BGE-M3接口签名）
+    为文本列表生成稠密+稀疏混合向量
 
-    重要变更：仅返回稠密向量，不再返回稀疏向量。
-    返回格式保持兼容：{"dense": [[float, ...], ...], "sparse": [{}, ...]}
-
-    :param texts: 要生成嵌入的文本列表
-    :return: 字典格式 {"dense": [...], "sparse": [...]}，其中sparse为空字典列表（占位兼容）
+    :param texts: 文本列表
+    :param is_query: True=查询模式（BM25 IDF分量）, False=文档模式（BM25 TF分量）
+    :return: {"dense": [[float,...],...], "sparse": [{int:float},...]}
     """
     if not isinstance(texts, list) or len(texts) == 0:
         logger.warning("生成向量入参不合法，texts必须为非空列表")
         raise ValueError("参数texts必须是包含文本的非空列表")
 
-    logger.info(f"开始为{len(texts)}条文本生成向量嵌入（DashScope API）")
+    logger.info(
+        f"开始为{len(texts)}条文本生成混合向量 "
+        f"(DashScope稠密 + BM25稀疏{'查询' if is_query else '文档'}模式)"
+    )
 
     try:
-        # 分批处理：DashScope text-embedding-v3 单次最多10条
+        # 1. 稠密向量（DashScope API）
         batch_size = 10
         all_dense = []
-
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
             if i > 0:
-                time.sleep(_RATE_LIMIT_INTERVAL)  # 限速
-
+                time.sleep(_RATE_LIMIT_INTERVAL)
             batch_dense = _call_embedding_api(batch)
             all_dense.extend(batch_dense)
-            logger.debug(f"批次 {i//batch_size + 1}: {len(batch)}条文本向量生成成功")
 
-        # 为每个文本生成空稀疏向量（占位，保持接口兼容）
-        all_sparse = [{} for _ in texts]
+        # 2. 稀疏向量（BM25 本地）
+        all_sparse = generate_sparse_vectors(texts, is_query=is_query)
 
-        result = {
-            "dense": all_dense,
-            "sparse": all_sparse,
-        }
-        logger.success(f"{len(texts)}条文本向量生成完成（DashScope API）")
+        result = {"dense": all_dense, "sparse": all_sparse}
+        logger.success(f"{len(texts)}条文本混合向量生成完成")
         return result
 
     except Exception as e:

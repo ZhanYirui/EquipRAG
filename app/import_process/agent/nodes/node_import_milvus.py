@@ -94,8 +94,12 @@ def create_collection(client, collection_name: str, vector_dimension: int):
         datatype=DataType.FLOAT_VECTOR,
         dim=vector_dimension,
     )
+    schema.add_field(
+        field_name="sparse_vector",
+        datatype=DataType.SPARSE_FLOAT_VECTOR,
+    )
 
-    # 仅为稠密向量创建索引
+    # 创建稠密+稀疏双向量索引
     index_params = client.prepare_index_params()
     index_params.add_index(
         field_name="dense_vector",
@@ -103,6 +107,13 @@ def create_collection(client, collection_name: str, vector_dimension: int):
         index_type="HNSW",
         metric_type="COSINE",
         params={"M": 16, "efConstruction": 200},
+    )
+    index_params.add_index(
+        field_name="sparse_vector",
+        index_name="sparse_vector_index",
+        index_type="SPARSE_INVERTED_INDEX",
+        metric_type="IP",
+        params={"inverted_index_algo": "DAAT_MAXSCORE", "normalize": True, "quantization": "none"},
     )
 
     client.create_collection(

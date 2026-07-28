@@ -138,40 +138,37 @@ def step_4_update_chunks(state: ImportGraphState, chunks: List[Dict], item_name:
 
 def step_5_generate_vector(item_name: str):
     """
-    步骤5: 为商品名称生成稠密向量（DashScope API）
-
-    重要变更：仅生成稠密向量，不再生成稀疏向量
+    步骤5: 为商品名称生成稠密+稀疏双向量
     """
-    logger.info(f"开始执行步骤5：为商品名称[{item_name}]生成稠密向量")
+    logger.info(f"开始执行步骤5：为商品名称[{item_name}]生成双向量")
 
     if not item_name:
         logger.warning("商品名称为空，跳过向量生成")
-        return None
+        return None, None
 
     try:
         vector_result = generate_embeddings([item_name])
 
         if vector_result and "dense" in vector_result:
             dense_vector = vector_result["dense"][0]
-            logger.info("步骤5：稠密向量生成成功")
+            sparse_vector = vector_result["sparse"][0]
+            logger.info("步骤5：稠密+稀疏双向量生成成功")
         else:
             logger.warning("步骤5：向量生成工具返回空结果")
-            dense_vector = None
+            dense_vector, sparse_vector = None, None
 
     except Exception as e:
         logger.error(f"步骤5：向量生成失败，原因：{str(e)}", exc_info=True)
-        dense_vector = None
+        dense_vector, sparse_vector = None, None
 
-    return dense_vector
+    return dense_vector, sparse_vector
 
 
 def step_6_save_to_milvus(
-    state: ImportGraphState, file_title: str, item_name: str, dense_vector
+    state: ImportGraphState, file_title: str, item_name: str, dense_vector, sparse_vector
 ):
     """
-    步骤6: 将商品名称、文件标题、稠密向量持久化到Milvus
-
-    重要变更：仅存储稠密向量，不再存储稀疏向量
+    步骤6: 将商品名称、文件标题、双向量持久化到Milvus
     """
     milvus_uri = os.environ.get("MILVUS_URL")
     collection_name = os.environ.get("ITEM_NAME_COLLECTION")
@@ -217,6 +214,10 @@ def step_6_save_to_milvus(
                 datatype=DataType.FLOAT_VECTOR,
                 dim=1024,
             )
+            schema.add_field(
+                field_name="sparse_vector",
+                datatype=DataType.SPARSE_FLOAT_VECTOR,
+            )
 
             index_params = client.prepare_index_params()
             index_params.add_index(
@@ -225,6 +226,13 @@ def step_6_save_to_milvus(
                 index_type="HNSW",
                 metric_type="COSINE",
                 params={"M": 16, "efConstruction": 200},
+            )
+            index_params.add_index(
+                field_name="sparse_vector",
+                index_name="sparse_vector_index",
+                index_type="SPARSE_INVERTED_INDEX",
+                metric_type="IP",
+                params={"inverted_index_algo": "DAAT_MAXSCORE", "normalize": True, "quantization": "none"},
             )
 
             client.create_collection(
@@ -254,6 +262,8 @@ def step_6_save_to_milvus(
         }
         if dense_vector is not None:
             data["dense_vector"] = dense_vector
+        if sparse_vector is not None:
+            data["sparse_vector"] = sparse_vector
 
         client.insert(collection_name=collection_name, data=[data])
         client.load_collection(collection_name=collection_name)
@@ -291,11 +301,11 @@ def node_item_name_recognition(state: ImportGraphState) -> ImportGraphState:
         # 步骤4：回填商品名称到状态和切片
         step_4_update_chunks(state, chunks, item_name)
 
-        # 步骤5：生成稠密向量（DashScope API）
-        dense_vector = step_5_generate_vector(item_name)
+        # 步骤5：生成稠密+稀疏双向量
+        dense_vector, sparse_vector = step_5_generate_vector(item_name)
 
         # 步骤6：存入Milvus向量数据库
-        step_6_save_to_milvus(state, file_title, item_name, dense_vector)
+        step_6_save_to_milvus(state, file_title, item_name, dense_vector, sparse_vector)
 
         logger.info(
             f">>> 核心节点执行完成：【商品名称识别】{node_name}，识别结果：{item_name}，已存入Milvus"

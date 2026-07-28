@@ -62,10 +62,11 @@ def step_2_search_embedding_hyde(
     combined_text = rewritten_query + " " + hyde_doc
     logger.info(f"Step 2: 拼接 Query + HyDE Doc, 总长度: {len(combined_text)}")
 
-    # 生成稠密向量
-    logger.info("Step 2: 正在生成稠密向量...")
-    embeddings = generate_embeddings([combined_text])
+    # 生成稠密+稀疏双向量
+    logger.info("Step 2: 正在生成双向量...")
+    embeddings = generate_embeddings([combined_text], is_query=True)
     dense_vec = embeddings.get("dense")[0]
+    sparse_vec = embeddings.get("sparse")[0]
 
     # 准备Milvus检索
     collection_name = os.environ.get("CHUNKS_COLLECTION")
@@ -73,7 +74,7 @@ def step_2_search_embedding_hyde(
         logger.error("Step 2 Error: 环境变量 CHUNKS_COLLECTION 未设置")
         return []
 
-    logger.info(f"Step 2: 准备在集合 '{collection_name}' 中执行稠密搜索")
+    logger.info(f"Step 2: 准备在集合 '{collection_name}' 中执行混合搜索")
 
     # 构造过滤表达式
     expr = None
@@ -88,12 +89,13 @@ def step_2_search_embedding_hyde(
             logger.error("Step 2 Error: 无法连接到 Milvus")
             return []
 
-        logger.info(f"Step 2: 执行稠密搜索, TopK={top_k}")
-        res = dense_search(
+        logger.info(f"Step 2: 执行混合搜索, TopK={top_k}")
+        reqs = create_hybrid_search_requests(dense_vec, sparse_vec, expr=expr, limit=req_limit)
+        res = hybrid_search(
             client=client,
             collection_name=collection_name,
-            dense_vector=dense_vec,
-            expr=expr,
+            reqs=reqs,
+            ranker_weights=(0.8, 0.2),
             limit=top_k,
             output_fields=list(output_fields),
         )

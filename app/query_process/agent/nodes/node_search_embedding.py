@@ -2,7 +2,7 @@ import sys
 import os
 from app.utils.task_utils import add_running_task, add_done_task
 from app.lm.embedding_utils import generate_embeddings
-from app.clients.milvus_utils import dense_search, get_milvus_client
+from app.clients.milvus_utils import create_hybrid_search_requests, hybrid_search, dense_search, get_milvus_client
 from app.core.logger import logger
 from dotenv import load_dotenv, find_dotenv
 
@@ -28,9 +28,10 @@ def node_search_embedding(state):
 
     # 2. 向量化用户问题
     logger.info(f"开始为查询文本获取嵌入值: {query[:50] if query else ''}...")
-    embeddings = generate_embeddings([query])
+    embeddings = generate_embeddings([query], is_query=True)
     dense_vec = embeddings.get("dense")[0]
-    logger.debug(f"稠密向量生成成功: dim={len(dense_vec)}")
+    sparse_vec = embeddings.get("sparse")[0]
+    logger.debug(f"双向量生成成功: dense_dim={len(dense_vec)}, sparse_len={len(sparse_vec)}")
 
     # 3. 准备Milvus集合
     collection_name = os.environ.get("CHUNKS_COLLECTION")
@@ -45,17 +46,25 @@ def node_search_embedding(state):
     expr = f"item_name in [{quoted}]"
     logger.info(f"搜索过滤表达式: {expr}")
 
-    # 5. 执行Milvus稠密向量检索
-    logger.info("开始执行 Milvus 稠密搜索...")
+    # 5. 执行Milvus混合检索（稠密0.8 + 稀疏0.2）；失败则降级为纯稠密搜索
+    logger.info("开始执行 Milvus 混合搜索（稠密+BM25稀疏）...")
     client = get_milvus_client()
-    res = dense_search(
-        client=client,
-        collection_name=collection_name,
-        dense_vector=dense_vec,
-        expr=expr,
-        limit=10,
-        output_fields=["chunk_id", "content", "item_name"],
-    )
+    res = None
+    if sparse_vec:
+        try:
+            reqs = create_hybrid_search_requests(dense_vec, sparse_vec, expr=expr, limit=10)
+            res = hybrid_search(
+                client=client, collection_name=collection_name, reqs=reqs,
+                ranker_weights=(0.8, 0.2), limit=5,
+                output_fields=["chunk_id", "content", "item_name"],
+            )
+        except Exception as e:
+            logger.warning(f"混合搜索失败，降级为纯稠密搜索: {e}")
+    if res is None:
+        res = dense_search(
+            client=client, collection_name=collection_name, dense_vector=dense_vec,
+            expr=expr, limit=5, output_fields=["chunk_id", "content", "item_name"],
+        )
 
     # 6. 构造返回结果
     hit_count = len(res[0]) if res and len(res) > 0 else 0
